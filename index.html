@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Starry Camera AI</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0a0a2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="description" content="Real-time AI Camera Filter - Starry Night Style">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Outfit',sans-serif;background:#0a0a2e;color:#fff;overflow:hidden;height:100vh;width:100vw;touch-action:none}
+#splash{position:fixed;inset:0;z-index:100;background:linear-gradient(135deg,#0a0a2e,#1a1a4e);display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity .6s}
+#splash.hide{opacity:0;pointer-events:none}
+#splash h1{font-size:2rem;background:linear-gradient(90deg,#6ee7ff,#a78bfa,#f9a8d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:.5rem}
+#splash p{color:#94a3b8;font-size:.9rem;margin-bottom:2rem}
+#splash button{padding:14px 48px;border:none;border-radius:50px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-size:1.1rem;font-family:'Outfit';cursor:pointer;box-shadow:0 0 30px rgba(99,102,241,.4);transition:transform .2s}
+#splash button:active{transform:scale(.95)}
+#app{position:relative;width:100vw;height:100vh;display:none}
+video{display:none}
+canvas#glCanvas{width:100%;height:100%;object-fit:cover;display:block}
+.top-bar{position:absolute;top:0;left:0;right:0;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;z-index:10}
+#fps{font-size:.75rem;background:rgba(0,0,0,.5);padding:4px 10px;border-radius:20px;backdrop-filter:blur(8px)}
+#switchCam{width:40px;height:40px;border-radius:50%;border:none;background:rgba(255,255,255,.15);backdrop-filter:blur(8px);color:#fff;font-size:1.2rem;cursor:pointer}
+.bottom-bar{position:absolute;bottom:0;left:0;right:0;padding:16px 12px 28px;z-index:10;display:flex;flex-direction:column;align-items:center;gap:14px}
+.filters{display:flex;gap:10px;overflow-x:auto;padding:4px 8px;width:100%;justify-content:center;flex-wrap:nowrap}
+.filters::-webkit-scrollbar{display:none}
+.fbtn{padding:8px 18px;border:2px solid rgba(255,255,255,.2);border-radius:25px;background:rgba(255,255,255,.08);backdrop-filter:blur(10px);color:#cbd5e1;font-size:.8rem;font-family:'Outfit';cursor:pointer;white-space:nowrap;transition:all .25s}
+.fbtn.active{border-color:#818cf8;background:rgba(129,140,248,.25);color:#fff;box-shadow:0 0 20px rgba(129,140,248,.3)}
+#capture{width:68px;height:68px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.15);cursor:pointer;transition:transform .15s;position:relative}
+#capture:active{transform:scale(.85)}
+#capture::after{content:'';position:absolute;inset:6px;border-radius:50%;background:#fff;transition:background .15s}
+.flash{position:fixed;inset:0;background:#fff;z-index:50;opacity:0;pointer-events:none;transition:opacity .1s}
+.flash.on{opacity:.7}
+#saved{position:fixed;top:20%;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);backdrop-filter:blur(10px);padding:10px 24px;border-radius:12px;font-size:.85rem;opacity:0;transition:opacity .3s;z-index:60;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="splash">
+  <h1>✨ Starry Camera AI</h1>
+  <p>Filter kamera artistik real-time</p>
+  <button id="startBtn">Buka Kamera 📷</button>
+</div>
+<div id="app">
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="glCanvas"></canvas>
+  <div class="flash" id="flash"></div>
+  <div id="saved">📸 Foto tersimpan!</div>
+  <div class="top-bar">
+    <span id="fps">-- FPS</span>
+    <button id="switchCam">🔄</button>
+  </div>
+  <div class="bottom-bar">
+    <div class="filters">
+      <button class="fbtn active" data-filter="normal">Normal</button>
+      <button class="fbtn" data-filter="starry">🌙 Starry Night</button>
+      <button class="fbtn" data-filter="neon">⚡ Neon</button>
+      <button class="fbtn" data-filter="pixel">🎮 Pixel</button>
+      <button class="fbtn" data-filter="vintage">📷 Vintage</button>
+    </div>
+    <button id="capture"></button>
+  </div>
+</div>
+<script>
+const VERT=`attribute vec2 a_position;attribute vec2 a_texCoord;varying vec2 v_texCoord;
+void main(){gl_Position=vec4(a_position,0,1);v_texCoord=a_texCoord;}`;
+
+const FRAG_NORMAL=`precision mediump float;varying vec2 v_texCoord;uniform sampler2D u_image;
+void main(){gl_FragColor=texture2D(u_image,v_texCoord);}`;
+
+const FRAG_STARRY=`precision mediump float;varying vec2 v_texCoord;uniform sampler2D u_image;uniform float u_time;
+vec3 mod289(vec3 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec2 mod289(vec2 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec3 permute(vec3 x){return mod289(((x*34.0)+1.0)*x);}
+float snoise(vec2 v){
+  const vec4 C=vec4(0.211324865405187,0.366025403784439,-0.577350269189626,0.024390243902439);
+  vec2 i=floor(v+dot(v,C.yy));vec2 x0=v-i+dot(i,C.xx);
+  vec2 i1=(x0.x>x0.y)?vec2(1,0):vec2(0,1);vec4 x12=x0.xyxy+C.xxzz;x12.xy-=i1;
+  i=mod289(i);vec3 p=permute(permute(i.y+vec3(0,i1.y,1))+i.x+vec3(0,i1.x,1));
+  vec3 m=max(0.5-vec3(dot(x0,x0),dot(x12.xy,x12.xy),dot(x12.zw,x12.zw)),0.0);
+  m=m*m;m=m*m;vec3 x=2.0*fract(p*C.www)-1.0;vec3 h=abs(x)-0.5;
+  vec3 ox=floor(x+0.5);vec3 a0=x-ox;
+  m*=1.79284291400159-0.85373472095314*(a0*a0+h*h);
+  vec3 g;g.x=a0.x*x0.x+h.x*x0.y;g.yz=a0.yz*x12.xz+h.yz*x12.yw;
+  return 130.0*dot(m,g);}
+void main(){
+  vec2 uv=v_texCoord;float sc=8.0;float st=0.03;
+  float n1=snoise(uv*sc+u_time*0.3);float n2=snoise(uv*sc+100.0+u_time*0.2);
+  vec2 duv=uv+vec2(n1,n2)*st;vec4 c=texture2D(u_image,duv);
+  float lum=dot(c.rgb,vec3(0.299,0.587,0.114));
+  vec3 dB=vec3(.05,.05,.3);vec3 mB=vec3(.1,.2,.6);vec3 cy=vec3(.2,.5,.7);
+  vec3 yl=vec3(.95,.85,.25);vec3 or=vec3(.95,.6,.1);vec3 wh=vec3(1,.95,.8);
+  vec3 vg;
+  if(lum<.2)vg=mix(dB,mB,lum/.2);
+  else if(lum<.4)vg=mix(mB,cy,(lum-.2)/.2);
+  else if(lum<.6)vg=mix(cy,yl,(lum-.4)/.2);
+  else if(lum<.8)vg=mix(yl,or,(lum-.6)/.2);
+  else vg=mix(or,wh,(lum-.8)/.2);
+  c.rgb=mix(c.rgb,vg,.65);
+  c.rgb+=snoise(uv*40.0+u_time*.1)*.08;
+  c.rgb=pow(c.rgb,vec3(1.1));
+  gl_FragColor=vec4(clamp(c.rgb,0.0,1.0),1);}`;
+
+const FRAG_NEON=`precision mediump float;varying vec2 v_texCoord;uniform sampler2D u_image;uniform float u_time;uniform vec2 u_res;
+void main(){
+  vec2 uv=v_texCoord;vec2 tx=1.0/u_res;
+  float tl=dot(texture2D(u_image,uv+vec2(-tx.x,tx.y)).rgb,vec3(.299,.587,.114));
+  float t=dot(texture2D(u_image,uv+vec2(0,tx.y)).rgb,vec3(.299,.587,.114));
+  float tr=dot(texture2D(u_image,uv+vec2(tx.x,tx.y)).rgb,vec3(.299,.587,.114));
+  float l=dot(texture2D(u_image,uv+vec2(-tx.x,0)).rgb,vec3(.299,.587,.114));
+  float r=dot(texture2D(u_image,uv+vec2(tx.x,0)).rgb,vec3(.299,.587,.114));
+  float bl=dot(texture2D(u_image,uv+vec2(-tx.x,-tx.y)).rgb,vec3(.299,.587,.114));
+  float b=dot(texture2D(u_image,uv+vec2(0,-tx.y)).rgb,vec3(.299,.587,.114));
+  float br=dot(texture2D(u_image,uv+vec2(tx.x,-tx.y)).rgb,vec3(.299,.587,.114));
+  float gx=tl+2.0*l+bl-tr-2.0*r-br;float gy=tl+2.0*t+tr-bl-2.0*b-br;
+  float edge=sqrt(gx*gx+gy*gy);float ang=atan(gy,gx);
+  vec3 nc=vec3(.5+.5*sin(ang+u_time),.5+.5*sin(ang+u_time+2.094),.5+.5*sin(ang+u_time+4.189));
+  gl_FragColor=vec4(nc*edge*3.0,1);}`;
+
+const FRAG_PIXEL=`precision mediump float;varying vec2 v_texCoord;uniform sampler2D u_image;uniform vec2 u_res;
+void main(){
+  float ps=8.0;vec2 uv=v_texCoord;
+  vec2 d=ps/u_res;uv=d*floor(uv/d)+d*0.5;
+  vec4 c=texture2D(u_image,uv);
+  c.rgb=floor(c.rgb*6.0)/6.0;
+  gl_FragColor=c;}`;
+
+const FRAG_VINTAGE=`precision mediump float;varying vec2 v_texCoord;uniform sampler2D u_image;uniform float u_time;
+float rand(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
+void main(){
+  vec2 uv=v_texCoord;vec4 c=texture2D(u_image,uv);
+  float gray=dot(c.rgb,vec3(.299,.587,.114));
+  vec3 sepia=vec3(gray)*vec3(1.2,.95,.7);
+  c.rgb=mix(c.rgb,sepia,.7);
+  float vig=1.0-smoothstep(.4,.9,length(uv-.5));
+  c.rgb*=vig;
+  float grain=rand(uv+fract(u_time))*.12-.06;
+  c.rgb+=grain;
+  c.rgb=pow(c.rgb,vec3(.95));
+  gl_FragColor=vec4(clamp(c.rgb,0.0,1.0),1);}`;
+
+const SHADERS={normal:FRAG_NORMAL,starry:FRAG_STARRY,neon:FRAG_NEON,pixel:FRAG_PIXEL,vintage:FRAG_VINTAGE};
+let currentFilter='normal',facingMode='environment',video,gl,programs={},activeProgram,texture,startTime;
+
+function compileShader(gl,src,type){
+  const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){console.error(gl.getShaderInfoLog(s));gl.deleteShader(s);return null;}
+  return s;}
+
+function createProgram(gl,fragSrc){
+  const vs=compileShader(gl,VERT,gl.VERTEX_SHADER);
+  const fs=compileShader(gl,fragSrc,gl.FRAGMENT_SHADER);
+  const p=gl.createProgram();gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){console.error(gl.getProgramInfoLog(p));return null;}
+  return p;}
+
+function initGL(){
+  const c=document.getElementById('glCanvas');
+  gl=c.getContext('webgl',{preserveDrawingBuffer:true});
+  for(const[k,v]of Object.entries(SHADERS)){programs[k]=createProgram(gl,v);}
+  const posBuf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+  const tcBuf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,tcBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,1,1,1,0,0,0,0,1,1,1,0]),gl.STATIC_DRAW);
+  texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  window._posBuf=posBuf;window._tcBuf=tcBuf;startTime=performance.now();}
+
+function useProgram(name){
+  activeProgram=programs[name];gl.useProgram(activeProgram);
+  const pa=gl.getAttribLocation(activeProgram,'a_position');
+  gl.bindBuffer(gl.ARRAY_BUFFER,window._posBuf);gl.enableVertexAttribArray(pa);gl.vertexAttribPointer(pa,2,gl.FLOAT,false,0,0);
+  const ta=gl.getAttribLocation(activeProgram,'a_texCoord');
+  gl.bindBuffer(gl.ARRAY_BUFFER,window._tcBuf);gl.enableVertexAttribArray(ta);gl.vertexAttribPointer(ta,2,gl.FLOAT,false,0,0);}
+
+let lastFpsTime=0,frameCount=0;
+function render(){
+  requestAnimationFrame(render);
+  if(!video||video.readyState<2)return;
+  const c=gl.canvas;if(c.width!==video.videoWidth||c.height!==video.videoHeight){c.width=video.videoWidth;c.height=video.videoHeight;}
+  gl.viewport(0,0,c.width,c.height);
+  gl.bindTexture(gl.TEXTURE_2D,texture);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);
+  useProgram(currentFilter);
+  const tl=gl.getUniformLocation(activeProgram,'u_time');if(tl)gl.uniform1f(tl,(performance.now()-startTime)/1000);
+  const rl=gl.getUniformLocation(activeProgram,'u_res');if(rl)gl.uniform2f(rl,c.width,c.height);
+  gl.drawArrays(gl.TRIANGLES,0,6);
+  frameCount++;const now=performance.now();
+  if(now-lastFpsTime>500){document.getElementById('fps').textContent=Math.round(frameCount/((now-lastFpsTime)/1000))+' FPS';frameCount=0;lastFpsTime=now;}}
+
+async function startCamera(){
+  if(video&&video.srcObject){video.srcObject.getTracks().forEach(t=>t.stop());}
+  video=document.getElementById('video');
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode,width:{ideal:640},height:{ideal:480}},audio:false});
+  video.srcObject=stream;await video.play();}
+
+document.getElementById('startBtn').addEventListener('click',async()=>{
+  try{await startCamera();initGL();render();
+    document.getElementById('splash').classList.add('hide');document.getElementById('app').style.display='block';
+  }catch(e){alert('Gagal membuka kamera: '+e.message);}});
+
+document.getElementById('switchCam').addEventListener('click',async()=>{
+  facingMode=facingMode==='environment'?'user':'environment';await startCamera();});
+
+document.querySelectorAll('.fbtn').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('.fbtn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');currentFilter=b.dataset.filter;});});
+
+document.getElementById('capture').addEventListener('click',()=>{
+  const f=document.getElementById('flash');f.classList.add('on');setTimeout(()=>f.classList.remove('on'),150);
+  gl.canvas.toBlob(blob=>{
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download='starry_'+Date.now()+'.png';a.click();URL.revokeObjectURL(a.href);
+    const s=document.getElementById('saved');s.style.opacity='1';setTimeout(()=>s.style.opacity='0',1500);
+  },'image/png');});
+
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{});}
+</script>
+</body>
+</html>
